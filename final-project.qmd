@@ -1,0 +1,425 @@
+---
+title: "What Irish investment funds hold"
+subtitle: "STAT30340 / STAT40730 final project draft"
+format:
+  pdf:
+    documentclass: article
+    fontsize: 10pt
+    papersize: a4
+    geometry: margin=20mm
+execute:
+  echo: true
+  message: false
+---
+
+# Part 1. Analysis
+
+## Research question and data
+
+How did the equity and debt holdings of Irish-resident equity, bond, and mixed funds change from 2018 Q1 to 2026 Q1 across counterparties in the rest of the euro area and the rest of the world?
+
+Each row describes the quarter-end holdings of one fund type for one counterparty region. Fund type and counterparty region are categorical. The three measures are shares and other equity, debt securities, and deposits and loan claims, all in millions of euro. Shares in other investment funds are reported separately in the source and fall outside these measures.
+
+The extract uses asset stocks from the `ie_data_invfunds` sheet of the 2026 Q1 workbook. For the other euro area, it sums monetary financial institutions and other counterparties in other monetary union member countries. For the rest of the world, it uses the published regional total. [Central Bank of Ireland, Irish Resident Investment Funds Statistics](https://www.centralbank.ie/statistics/data-and-analysis/other-financial-sector-statistics/investment-funds) · [Source workbook](https://www.centralbank.ie/docs/default-source/statistics/data-and-analysis/other-financial-sector-statistics/investment-funds/investment-funds-data/ie-investment-funds-data.xlsx?sfvrsn=73db01d_78)
+
+## Import and preparation
+
+The import reads the CSV saved beside this report. The checks inspect field types, count missing cells, and check whether any fund type, region, and quarter combination appears twice.
+
+```{r}
+# Read the local extract and inspect its column types and keys.
+fund_holdings <- read.csv("irish-investment-fund-holdings.csv")
+group_cols <- c("counterparty_region", "fund_type")
+key_cols <- c("quarter", group_cols)
+holdings_cols <- c("equity_eur_m", "debt_eur_m", "deposits_loans_eur_m")
+stopifnot(all(grepl("^[0-9]{4}Q[1-4]$", fund_holdings$quarter)),
+          all(vapply(fund_holdings[holdings_cols], is.numeric, logical(1))))
+
+str(fund_holdings, vec.len = 1)
+c(missing_cells = sum(is.na(fund_holdings)),
+  duplicate_keys = sum(duplicated(fund_holdings[key_cols])))
+```
+
+The import contains 198 observations and six columns. The quarter and group labels are text, and each holding measure is numeric. The extract has zero missing cells and zero duplicate keys, so preparation retains every observation.
+
+{{< pagebreak >}}
+
+Fund and region labels become factors, and quarters become dates. The checks catch unexpected labels and verify one row per group in each quarter.
+
+```{r}
+# Check the expected labels and place rows in chronological order.
+fund_types <- c("Equity", "Bond", "Mixed")
+regions <- c("Other euro area", "Rest of world")
+funds <- fund_holdings
+funds$fund_type <- factor(funds$fund_type, levels = fund_types)
+funds$counterparty_region <- factor(funds$counterparty_region, levels = regions)
+quarter_ends <- c("-03-31", "-06-30", "-09-30", "-12-31")
+year <- substr(funds$quarter, 1, 4)
+quarter <- as.integer(substr(funds$quarter, 6, 6))
+funds$quarter_end <- as.Date(paste0(year, quarter_ends[quarter]))
+funds <- funds[order(funds$quarter_end, funds$counterparty_region,
+                     funds$fund_type), ]
+
+stopifnot(!anyNA(funds),
+          all(table(funds$quarter_end, funds$counterparty_region,
+                    funds$fund_type) == 1L))
+table(funds$fund_type, funds$counterparty_region)
+```
+
+Each of the six fund type and region combinations contributes 33 observations. The sorted data frame `funds` is used throughout the analysis.
+
+## Changes in holdings
+
+The table gives the difference between the last and first quarter-end holdings for each group. Positive values indicate that reported holdings increased. The figures are in billions of euro.
+
+```{r}
+#| label: tbl-endpoint-change
+#| tbl-cap: "Change in holdings from 2018 Q1 to 2026 Q1 (€ billion)"
+#| results: asis
+
+# The panel check and sort give both endpoints the same group order.
+first <- subset(funds, quarter_end == min(quarter_end))
+last <- subset(funds, quarter_end == max(quarter_end))
+securities_cols <- c("equity_eur_m", "debt_eur_m")
+change_bn <- (last[securities_cols] - first[securities_cols]) / 1000
+display <- lapply(change_bn, formatC, format = "f", digits = 1,
+                  big.mark = ",")
+
+table_rows <- sprintf("| %s | %s | %s | %s |",
+                      last$counterparty_region, last$fund_type,
+                      display$equity_eur_m, display$debt_eur_m)
+cat(c("| Counterparty region | Fund type | Equity | Debt |",
+      "|:--------------------|:----------|-------:|-----:|",
+      table_rows), sep = "\n")
+```
+
+The largest increases were €1,517.4 billion in equity for equity funds and €451.6 billion in debt for bond funds, both in the rest of the world.
+
+The next summary puts the changes on a percentage scale. For each holding measure, `purrr::map_dbl()` applies the same calculation to the totals across the six groups. Deposits and loan claims provide a third measure for comparison.
+
+```{r}
+# Sum each measure across the selected groups at both endpoints.
+growth_pct <- purrr::map_dbl(holdings_cols, function(column) {
+  start_total <- sum(first[[column]])
+  end_total <- sum(last[[column]])
+  100 * (end_total / start_total - 1)
+})
+names(growth_pct) <- c("Equity", "Debt", "Deposits and loans")
+round(growth_pct, 1)
+```
+
+Across the selected groups, equity holdings rose by 253.9%, debt holdings by 87.7%, and deposits and loan claims by 48.7%. Equity therefore grew fastest relative to its starting level. These percentages describe changes in aggregate holdings. They reflect any combination of transactions, changes in market values and exchange rates, and changes in the funds covered.
+
+## Quarterly patterns
+
+Both figures plot quarterly holdings by fund type. Within each figure, the panels use the same vertical scale to show how the two regions compare in size.
+
+```{r}
+# Define a common layout for equity and debt holdings.
+plot_holdings <- function(column, y_label) {
+  quarters <- sort(unique(funds$quarter_end))
+  ticks <- seq(min(quarters), max(quarters), by = "2 years")
+  colours <- c("#0072B2", "#D55E00", "#00845F")
+  y_limits <- c(0, max(funds[[column]]) / 1000)
+  old_par <- par(mfrow = c(1, 2), mar = c(3, 4.1, 2, 0.8))
+  on.exit(par(old_par))
+
+  for (region in regions) {
+    region_data <- subset(funds, counterparty_region == region)
+    by_fund <- split(region_data, region_data$fund_type)
+    amounts <- vapply(by_fund, function(group) group[[column]] / 1000,
+                      numeric(length(quarters)))
+    matplot(quarters, amounts, type = "l", lwd = 2.2, lty = 1:3,
+            col = colours, ylim = y_limits, xaxt = "n", xlab = "",
+            ylab = y_label, main = region, las = 1, cex.axis = 0.85)
+    axis.Date(1, at = ticks, format = "%Y", cex.axis = 0.85)
+    if (region == regions[1]) {
+      legend("topleft", legend = fund_types, col = colours, lty = 1:3,
+             lwd = 2.2, bty = "n", cex = 0.85)
+    }
+  }
+}
+```
+
+```{r}
+#| label: fig-equity-holdings
+#| fig-cap: "Quarter-end holdings of shares and other equity by fund type and counterparty region."
+#| fig-width: 7
+#| fig-height: 2.4
+#| fig-pos: H
+
+# Plot reported equity holdings in billions of euro.
+plot_holdings("equity_eur_m", "Equity holdings (EUR billion)")
+```
+
+Equity funds led in both regions throughout the period. In the rest of the world, their equity holdings fell from €1,157 billion in 2021 Q4 to €1,009 billion in 2022 Q3, then reached €2,057 billion in 2026 Q1.
+
+```{r}
+#| label: fig-debt-holdings
+#| fig-cap: "Quarter-end holdings of debt securities by fund type and counterparty region."
+#| fig-width: 7
+#| fig-height: 2.4
+#| fig-pos: H
+
+# Plot reported debt securities on the same scale in both regions.
+plot_holdings("debt_eur_m", "Debt holdings (EUR billion)")
+```
+
+Bond funds led in both regions throughout the period. In the rest of the world, their debt holdings fell from €685 billion in 2021 Q4 to €581 billion in 2022 Q4, then reached €912 billion in 2026 Q1. Mixed funds' debt holdings rose in the other euro area over the full period and fell in the rest of the world.
+
+## Conclusion
+
+Equity holdings grew faster than debt across the selected groups, with the largest increases in the rest of the world. Both leading series fell in 2022 and later surpassed their 2021 levels. Parts 2 and 3 can reuse `funds`, which contains the checked categories and quarter-end dates.
+
+{{< pagebreak >}}
+
+# Part 2. R Package
+
+*Provisional package choice. Eligibility for this assignment is pending a check against current and previous modules.*
+
+`TTR` provides technical indicators and rolling-window functions for financial time series. Joshua Ulrich is the package author and maintainer, and Ethan B. Smith is credited as a contributor. [Ulrich (2023), *TTR: Technical Trading Rules*, version 0.24.4](https://doi.org/10.32614/CRAN.package.TTR)
+
+Part 1 found the largest increases in equity funds' equity holdings and bond funds' debt holdings in the rest of the world. `TTR` helps distinguish trends from single-quarter changes and compare their variability. The code extracts both series from `funds`, checks their dates, and converts amounts to billions of euro.
+
+```{r}
+# Extract the two rest-of-world series in chronological order.
+equity_rows <- subset(funds, counterparty_region == "Rest of world" &
+                        fund_type == "Equity")
+bond_rows <- subset(funds, counterparty_region == "Rest of world" &
+                      fund_type == "Bond")
+stopifnot(identical(equity_rows$quarter_end, bond_rows$quarter_end))
+series_dates <- equity_rows$quarter_end
+year_ticks <- seq(min(series_dates), max(series_dates), by = "2 years")
+holdings_bn <- list("Equity funds' equity" = equity_rows$equity_eur_m / 1000,
+                    "Bond funds' debt" = bond_rows$debt_eur_m / 1000)
+```
+
+## Four-quarter average with `SMA()`
+
+`SMA()` averages the current quarter and the three preceding quarters. The first three quarters lack full windows. The average shows the underlying pattern while retaining a direct comparison with the observed levels.
+
+```{r}
+#| label: fig-ttr-sma
+#| fig-cap: "Observed holdings and four-quarter trailing averages. The panels use different vertical scales."
+#| fig-width: 7
+#| fig-height: 2.35
+#| fig-pos: H
+
+# Smooth each holdings series, then overlay its observed quarterly values.
+sma_4 <- lapply(holdings_bn, TTR::SMA, n = 4)
+sma_colours <- c("#9A5D35", "#0072B2")
+par(mfrow = c(1, 2), mar = c(3, 4.1, 2, 0.8))
+for (series in names(holdings_bn)) {
+  plotted <- cbind(holdings_bn[[series]], sma_4[[series]])
+  matplot(series_dates, plotted, type = "l", lty = c(2, 1), lwd = 2,
+          col = sma_colours, xaxt = "n", xlab = "",
+          ylab = "Holdings (EUR billion)", main = series, las = 1)
+  axis.Date(1, at = year_ticks, format = "%Y")
+  legend("topleft", c("Quarter-end", "4-quarter average"), bty = "n",
+         col = sma_colours, lty = c(2, 1), lwd = 2, cex = 0.85)
+}
+```
+
+The averages softened the 2020 dip. By 2026 Q1, both series ended above their recent averages. Equity reached €2,057 billion against an average of €1,941 billion, and debt reached €912 billion against €849 billion.
+
+{{< pagebreak >}}
+
+## Quarter-to-quarter changes with `ROC()`
+
+With `n = 1` and `type = "discrete"`, `ROC()` divides the current holding by the previous quarter's holding and subtracts one. The table shows the largest falls and rises in percentage terms. The first quarter has no change value.
+
+```{r}
+# Compute percentage changes and identify their extreme quarters.
+change_pct <- lapply(holdings_bn, function(values) {
+  100 * TTR::ROC(values, n = 1, type = "discrete")
+})
+extreme_quarters <- t(vapply(change_pct, function(values) {
+  low <- which.min(values)
+  high <- which.max(values)
+  labels <- equity_rows$quarter
+  c(Fall = labels[low], `Fall (%)` = sprintf("%.1f", values[low]),
+    Rise = labels[high], `Rise (%)` = sprintf("%.1f", values[high]))
+}, character(4)))
+print(extreme_quarters, quote = FALSE)
+```
+
+The sharpest falls occurred in 2020 Q1, when equity holdings fell 20.4% and debt holdings fell 9.4%. The largest rises came in different quarters. Equity rose 19.5% in 2020 Q2, and debt rose 11.0% in 2019 Q3.
+
+## Variability of changes with `runSD()`
+
+`runSD()` calculates the sample standard deviation of the four most recent quarterly percentage changes. The result is in percentage points. It starts in 2019 Q1, once four changes are available.
+
+```{r}
+#| label: fig-ttr-variability
+#| fig-cap: "Trailing four-quarter standard deviations of changes in holdings."
+#| fig-width: 7
+#| fig-height: 2.35
+#| fig-pos: H
+
+# Use the percentage changes from ROC as inputs to the rolling measure.
+sd_4 <- lapply(change_pct, TTR::runSD, n = 4, sample = TRUE)
+series_colours <- c("#0072B2", "#D55E00")
+par(mar = c(3, 4.4, 1, 0.8))
+matplot(series_dates, do.call(cbind, sd_4), type = "l", lty = c(1, 2),
+        lwd = 2, col = series_colours, xaxt = "n", xlab = "",
+        ylab = "4-quarter SD (pp)", las = 1)
+axis.Date(1, at = year_ticks, format = "%Y")
+legend("topright", names(change_pct), col = series_colours, lty = c(1, 2),
+       lwd = 2, bty = "n", cex = 0.85)
+```
+
+Variability peaked at 18.2 percentage points for equity holdings in 2020 Q4 and at 9.3 for debt holdings in 2020 Q2. It was lower for both by 2026 Q1, at 3.6 and 3.9 percentage points respectively. These figures describe variability in aggregate holdings, which can reflect transactions and valuation changes.
+
+{{< pagebreak >}}
+
+# Part 3. Functions/Programming
+
+## Measuring drawdown and recovery
+
+Part 1 showed that the rest-of-world debt holdings of bond funds fell in 2022 and subsequently reached new highs. How far did holdings fall below an earlier peak, and how long did they stay below it?
+
+At each observation, the drawdown is 100 times the holding divided by its running peak, minus 100. A drawdown episode starts after the most recent observation at the peak. It ends at the first date when holdings reach or exceed that peak. A missing recovery date means the episode was still open at the end of the series.
+
+`holdings_drawdown()` takes distinct R `Date` values, one positive finite holding per date, and a series label. It sorts the observations and returns a list of S3 class `holdings_drawdown`. The list stores the labelled series with running peaks and drawdowns, plus row indices for each episode's peak, trough, and recovery.
+
+```{r}
+holdings_drawdown <- function(dates, holdings, label = "Holdings") {
+  stopifnot(
+    "Supply at least two distinct dates" =
+      inherits(dates, "Date") && length(dates) >= 2L &&
+      is.null(dim(dates)) && all(is.finite(dates)) && !anyDuplicated(dates),
+    "Supply one finite positive holding per date" =
+      is.numeric(holdings) && !is.complex(holdings) &&
+      is.null(dim(holdings)) && length(holdings) == length(dates) &&
+      all(is.finite(holdings)) && all(holdings > 0),
+    "Supply one nonempty series label" =
+      is.character(label) && length(label) == 1L && !is.na(label) &&
+      nzchar(label)
+  )
+
+  # Calculate percentage drawdowns in date order.
+  ordered <- order(dates)
+  running_peak <- cummax(holdings[ordered])
+  drawdown_pct <- 100 * (holdings[ordered] / running_peak - 1)
+  below <- drawdown_pct < 0
+
+  # Find contiguous runs below the peak and their lowest points.
+  peak <- which(diff(c(FALSE, below)) == 1L) - 1L
+  last_below <- which(diff(c(below, FALSE)) == -1L)
+  trough <- vapply(seq_along(peak), function(i) {
+    candidates <- seq.int(peak[i] + 1L, last_below[i])
+    candidates[which.min(drawdown_pct[candidates])]
+  }, integer(1))
+  recovery <- last_below + 1L
+  recovery[recovery > length(dates)] <- NA_integer_
+
+  observations <- data.frame(date = dates[ordered], holding = holdings[ordered],
+                             running_peak, drawdown_pct)
+  episodes <- data.frame(peak, trough, recovery)
+  structure(list(label = label, observations = observations, episodes = episodes),
+            class = "holdings_drawdown")
+}
+```
+
+The example extracts bond funds' rest-of-world debt holdings from `funds` and uses the original euro-million values.
+
+```{r}
+# Select and analyse quarterly debt holdings of bond funds.
+bond_holdings <- subset(funds, fund_type == "Bond" &
+                         counterparty_region == "Rest of world")
+bond_drawdown <- holdings_drawdown(
+  bond_holdings$quarter_end, bond_holdings$debt_eur_m,
+  "Bond funds' rest-of-world debt holdings"
+)
+```
+
+{{< pagebreak >}}
+
+## Printing the deepest decline and summarising all episodes
+
+`print()` identifies the deepest decline and gives its peak and trough dates. `summary()` calculates separate measures for the full series and tabulates every episode. Its last column counts the observations strictly below the peak, excluding the peak and recovery dates.
+
+```{r}
+print.holdings_drawdown <- function(x, ...) {
+  # Report only the episode with the largest loss from its peak.
+  obs <- x$observations
+  ep <- x$episodes
+  cat(x$label, "\n", sep = "")
+  if (nrow(ep) == 0L) {
+    cat("Holdings stayed at their running peak.\n")
+  } else {
+    worst <- ep[which.min(obs$drawdown_pct[ep$trough]), ]
+    cat(sprintf("Maximum drawdown %.1f%% from %s to %s.\n",
+                -obs$drawdown_pct[worst$trough],
+                obs$date[worst$peak], obs$date[worst$trough]))
+  }
+  invisible(x)
+}
+
+summary.holdings_drawdown <- function(object, ...) {
+  # Calculate recovery counts, median depth, and time below each peak.
+  obs <- object$observations
+  ep <- object$episodes
+  recovered <- !is.na(ep$recovery)
+  depth <- -obs$drawdown_pct[ep$trough]
+  last_below <- ifelse(recovered, ep$recovery - 1L, nrow(obs))
+  overview <- c(episodes = nrow(ep), recovered = sum(recovered),
+                open = sum(!recovered), median_depth_pct = median(depth))
+  breakdown <- data.frame(Peak = obs$date[ep$peak],
+                          Trough = obs$date[ep$trough],
+                          Recovery = obs$date[ep$recovery],
+                          Depth_pct = round(depth, 1),
+                          Obs_below_peak = last_below - ep$peak)
+  list(Overview = round(overview, 1), Episodes = breakdown)
+}
+```
+
+```{r}
+# Dispatch both methods on the same object.
+print(bond_drawdown)
+summary(bond_drawdown)
+```
+
+The deepest decline was 15.2%, from December 2021 to December 2022. The summary shows four episodes, all recovered by the end of the series, with a median depth of 5.9%. The deepest episode also kept holdings below their previous peak for eight consecutive quarter ends. They recovered in March 2024.
+
+{{< pagebreak >}}
+
+## Plotting drawdown and recovery
+
+The plot shows the gap from the running peak over time. A value of zero means holdings were at a new or repeated peak. The highlighted segment connects the previous peak, the deepest trough, and the first recovery.
+
+```{r}
+plot.holdings_drawdown <- function(x, ...) {
+  # Compare the full series with the deepest drawdown episode.
+  obs <- x$observations
+  ep <- x$episodes
+  plot(obs$date, obs$drawdown_pct, type = "n", main = x$label,
+       xlab = "Observation date", ylab = "Drawdown (%)", las = 1, ...)
+  abline(h = 0, col = "#87919C", lty = 3)
+  lines(obs$date, obs$drawdown_pct, col = "#0072B2", lwd = 2)
+
+  if (nrow(ep) > 0L) {
+    worst <- ep[which.min(obs$drawdown_pct[ep$trough]), ]
+    end <- if (is.na(worst$recovery)) nrow(obs) else worst$recovery
+    segment <- seq.int(worst$peak, end)
+    lines(obs$date[segment], obs$drawdown_pct[segment],
+          col = "#B85000", lwd = 2.5)
+    points(obs$date[worst$trough], obs$drawdown_pct[worst$trough],
+           col = "#B85000", pch = 19)
+  }
+  invisible(x)
+}
+```
+
+```{r}
+#| label: fig-holdings-drawdown
+#| fig-cap: "Quarterly drawdowns. Orange marks the deepest episode and its trough."
+#| fig-width: 7
+#| fig-height: 3.2
+#| fig-pos: H
+
+# Draw the episode and its recovery in the context of the full series.
+plot(bond_drawdown)
+```
+
+The 2020 decline recovered within two quarters of its trough. The highlighted decline took five quarters to recover from its trough. This comparison measures persistence in the level of reported holdings, which can change through transactions, revaluations, and changes in fund coverage.
