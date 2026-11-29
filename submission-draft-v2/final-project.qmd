@@ -1,0 +1,427 @@
+---
+title: "Diet and exercise habits in Ireland"
+subtitle: "STAT30340 / STAT40730 final project draft"
+format:
+  pdf:
+    documentclass: article
+    fontsize: 10pt
+    papersize: a4
+    geometry: margin=20mm
+execute:
+  echo: true
+  message: false
+---
+
+# Part 1. Analysis
+
+## Research question and data
+
+How did the shares reporting daily leisure-time exercise, fruit consumption, and vegetable or salad consumption vary by age group and sex in Ireland in 2025? How did those shares change since 2022?
+
+The Central Statistics Office (CSO) published these estimates in its Survey on Income and Living Conditions (SILC) health and lifestyle release. One row in the downloaded table is a percentage for one habit, frequency band, year, age group, and sex category. For exercise, the survey asks how often respondents did sport, fitness, or recreational physical activity for at least 10 continuous minutes. The food measures are based on reported frequency of consumption. [CSO table SILCH22](https://data.cso.ie/table/SILCH22) · [Official CSV](https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/SILCH22/CSV/1.0/en) · [Survey definitions](https://www.cso.ie/en/releasesandpublications/ep/p-hlsilc/healthandlifestylesurveyonincomeandlivingconditionssilc2025/backgroundnotes/)
+
+## Import and checks
+
+The import reads the original CSV saved beside this report. The checks verify the key, units, and numerical range. The four frequency bands should add to about 100% for each group, with small differences from rounding.
+
+```{r}
+# Read the verbatim export and check its keys and estimates.
+raw <- read.csv("irish-diet-exercise-silch22.csv",
+                fileEncoding = "UTF-8-BOM", check.names = FALSE)
+key <- c("STATISTIC", "Year", "Frequency", "Sex", "Age Group")
+stopifnot(is.numeric(raw$VALUE), all(raw$UNIT == "%"),
+          !anyNA(raw[c(key, "VALUE")]), !anyDuplicated(raw[key]),
+          all(raw$VALUE >= 0 & raw$VALUE <= 100))
+
+band_totals <- xtabs(
+  VALUE ~ STATISTIC + Year + Sex + `Age Group`, data = raw
+)
+stopifnot(all(abs(band_totals - 100) <= 0.11))
+
+c(rows = nrow(raw), columns = ncol(raw),
+  missing_cells = sum(is.na(raw)),
+  duplicate_keys = sum(duplicated(raw[key])),
+  smallest_total_pct = min(band_totals),
+  largest_total_pct = max(band_totals))
+```
+
+The export contains 360 rows and 12 columns, with zero missing cells or duplicate keys. Frequency totals range from 99.9% to 100.1%. The analysis uses the original rounded estimates throughout.
+
+{{< pagebreak >}}
+
+## Prepare the daily estimates
+
+The main comparison uses the four published age bands and the reported Male and Female categories. Excluding the overall rows keeps the comparisons between groups that do not overlap. The daily estimates are then reshaped to one row per year, age group, and sex, with three numerical columns.
+
+```{r}
+# Set the order of age groups and frequency bands for the figures.
+age_labels <- c("18-34", "35-49", "50-64", "65+")
+age_source <- c("18 - 34 years", "35 - 49 years",
+                "50 - 64 years", "65 years and over")
+habits <- c("Exercise", "Fruit", "Vegetables or salad")
+bands <- c("Once a day or more", "4 to 6 times a week",
+           "1 to 3 times a week", "Never or less than once a week")
+sex_labels <- c("Male", "Female")
+group_rows <- raw$Sex %in% sex_labels & raw$`Age Group` %in% age_source
+source_groups <- raw[group_rows, ]
+group_rates <- data.frame(
+  year = source_groups$Year,
+  age = factor(source_groups$`Age Group`, age_source, age_labels),
+  sex = factor(source_groups$Sex, sex_labels),
+  habit = factor(source_groups$STATISTIC,
+                 paste0("SILCH22C0", 1:3), habits),
+  band = factor(source_groups$Frequency, bands),
+  pct = source_groups$VALUE
+)
+stopifnot(!anyNA(group_rates), setequal(group_rates$year, c(2022, 2025)),
+          all(table(group_rates[1:5]) == 1L))
+
+daily <- subset(group_rates, band == bands[1], select = -band)
+daily_rates <- reshape(daily, idvar = c("year", "age", "sex"),
+                       timevar = "habit", direction = "wide")
+rate_columns <- c("exercise", "fruit", "vegetables")
+names(daily_rates)[match(paste0("pct.", habits), names(daily_rates))] <-
+  rate_columns
+daily_rates <- daily_rates[order(daily_rates$year, daily_rates$age,
+                                 daily_rates$sex), ]
+stopifnot(!anyNA(daily_rates))
+c(group_estimates = nrow(group_rates), daily_groups = nrow(daily_rates))
+```
+
+The detailed selection leaves 192 estimates across all frequency bands and 16 rows of daily estimates. Eight daily rows are for 2025 and eight are for 2022. Each row in `daily_rates` has three percentages measured on the same scale.
+
+{{< pagebreak >}}
+
+## Daily rates in 2025
+
+The table compares the eight age and sex groups across the three habits. Each value is the percentage reporting the habit at least once a day.
+
+```{r}
+#| label: tbl-daily-rates
+#| tbl-cap: "Share reporting each habit at least daily by age and sex, 2025 (%)"
+#| results: asis
+
+# Display the daily estimates to the precision of the source table.
+latest <- subset(daily_rates, year == 2025, select = -year)
+table_lines <- with(latest, sprintf(
+  "| %s | %s | %.1f | %.1f | %.1f |", age, sex, exercise, fruit, vegetables
+))
+cat(c("| Age | Sex | Exercise | Fruit | Vegetables or salad |",
+      "|:----|:----|---------:|------:|--------------------:|",
+      table_lines), sep = "\n")
+```
+
+Among people aged 18-34, 67.0% of females and 56.7% of males reported eating fruit daily. In the 65+ group, daily exercise estimates were close, at 37.3% for females and 37.1% for males.
+
+## Ranges and changes since 2022
+
+The range shows the difference between the highest and lowest 2025 estimates. To compare the two survey years, the code matches each age and sex group and counts how many estimates increased. `purrr::map_dbl()` repeats these calculations for each habit.
+
+```{r}
+# Match the survey years within each age, sex, and habit combination.
+changes <- reshape(daily, idvar = c("age", "sex", "habit"),
+                   timevar = "year", direction = "wide")
+changes$change_pp <- changes$pct.2025 - changes$pct.2022
+
+# Calculate the 2025 range and count positive changes for each habit.
+spread_pp <- purrr::map_dbl(latest[rate_columns], \(x) diff(range(x)))
+gains <- purrr::map_dbl(habits, function(label) {
+  sum(changes$change_pp[changes$habit == label] > 0)
+})
+names(spread_pp) <- habits
+rbind(`2025 range (pp)` = round(spread_pp, 1), `Groups with increases` = gains)
+```
+
+Daily fruit consumption had the largest spread at 15.1 percentage points. Exercise and vegetable or salad estimates each spanned 12.0 points. Daily exercise rose in all eight groups, while daily fruit consumption rose in five groups and daily vegetable or salad consumption rose in four.
+
+{{< pagebreak >}}
+
+## Daily exercise by age and sex
+
+The figure focuses on daily exercise. Each point shows one sex and age group. Lines connect estimates across age bands to make the profiles easier to follow.
+
+```{r}
+#| label: fig-exercise
+#| fig-cap: "Reported daily exercise by age group and sex, 2025."
+#| fig-width: 6.6
+#| fig-height: 3.0
+#| out-width: 98%
+
+# Place the two sex estimates in columns for a common plotting scale.
+exercise <- xtabs(exercise ~ age + sex, data = latest)
+sex_colours <- c("#0072B2", "#A34D16")
+matplot(exercise, type = "b", pch = c(16, 17), lty = 1, lwd = 2,
+        col = sex_colours, xaxt = "n", ylim = c(0, 45),
+        xlab = "Age group (years)", ylab = "Daily exercise (%)")
+axis(1, at = seq_along(age_labels), labels = age_labels)
+legend("bottomright", legend = colnames(exercise), col = sex_colours,
+       pch = c(16, 17), lty = 1, bty = "n")
+```
+
+Both lines dip at ages 35-49, where 25.3% of males and 28.9% of females reported daily exercise. The 65+ group recorded the highest estimate for each sex. In the 2025 table, female estimates exceed male estimates for all three habits in each age band. The figures in Part 2 show the size of those gaps and how daily rates changed since 2022.
+
+These are self-reported percentages for groups. The table supplies no respondent-level records, sample counts, or design information for statistical testing. The comparisons describe the published estimates and cannot establish whether people who exercise daily also eat fruit or vegetables daily.
+
+{{< pagebreak >}}
+
+# Part 2. R package
+
+## Displaying group comparisons with lattice
+
+Deepayan Sarkar created `lattice`, a graphics package that uses panels to compare subsets of a dataset on shared scales. Here it shows the sex gap by habit, changes between survey years, and the full exercise frequency distribution. The package is provisional pending confirmation of coverage in previous modules. [Lattice package reference](https://cran.r-project.org/package=lattice) · [Sarkar, *Lattice: Multivariate Data Visualization with R* (2008)](https://link.springer.com/book/10.1007/978-0-387-75969-2)
+
+## Dot plot of the 2025 sex gap
+
+`dotplot()` places each age group's female-minus-male difference along the same horizontal scale. One panel per habit makes the sizes comparable.
+
+```{r}
+#| label: fig-gap
+#| fig-cap: "Female minus male daily percentages by age and habit, 2025."
+#| fig-width: 7
+#| fig-height: 3.1
+#| out-width: 98%
+
+# Match the two sex estimates within each age and habit.
+gaps <- reshape(subset(daily, year == 2025, select = -year),
+                idvar = c("age", "habit"), timevar = "sex",
+                direction = "wide")
+gaps$gap_pp <- gaps$pct.Female - gaps$pct.Male
+print(lattice::dotplot(
+  age ~ gap_pp | habit, data = gaps, layout = c(3, 1),
+  xlim = c(-0.5, 12.5), between = list(x = 0.5),
+  scales = list(x = list(at = seq(0, 12, 3), alternating = 1)),
+  xlab = "Female minus male (percentage points)",
+  ylab = "Age group (years)", col = "#0072B2", pch = 16, cex = 1.2
+))
+```
+
+The largest difference was 11.5 points for fruit consumption among people aged 50-64. Daily exercise gaps were smaller, peaking at 4.6 points in the same age band. The 65+ band had the smallest sex gap for each habit.
+
+{{< pagebreak >}}
+
+## Heat map of changes from 2022 to 2025
+
+`levelplot()` uses colour and a printed value for each change in daily percentage. The colour scale is shared across habits and centres on zero. The changes compare the same age bands and sex categories at the two survey dates.
+
+```{r}
+#| label: fig-change
+#| fig-cap: "Daily percentages in 2025 minus 2022, in percentage points."
+#| fig-width: 6.6
+#| fig-height: 5.0
+#| out-width: 95%
+
+# Use the same negative and positive break points in each panel.
+breaks <- c(-10, -6, -3, -1, 1, 3, 6, 10)
+colours <- c("#DD9A83", "#EDC0AF", "#F6DED5", "#F5F4F0",
+             "#DCEBF2", "#B4D7E8", "#80B4D0")
+print(lattice::levelplot(
+  change_pp ~ age * sex | habit, data = changes, layout = c(1, 3),
+  as.table = TRUE, scales = list(alternating = 1),
+  xlab = "Age group (years)", ylab = "Sex",
+  at = breaks, col.regions = colours,
+  panel = function(x, y, z, subscripts, ...) {
+    lattice::panel.levelplot(x, y, z, subscripts, ...)
+    lattice::panel.text(x[subscripts], y[subscripts],
+                        sprintf("%+.1f", z[subscripts]), cex = 0.85)
+  }
+))
+```
+
+Daily exercise rose in all eight groups, with the largest increase among females aged 18-34 (+8.7 points). Males aged 18-34 recorded the largest fall in daily vegetable or salad consumption (-9.2 points) and also reported less daily fruit consumption (-6.7 points).
+
+{{< pagebreak >}}
+
+## Stacked bars for exercise frequency
+
+`barchart()` shows the four exercise frequency bands for each age group, with one panel per sex. The common axis helps compare the daily and least frequent bands side by side.
+
+```{r}
+#| label: fig-frequency
+#| fig-cap: "Published distribution of leisure-time exercise frequency, 2025."
+#| fig-width: 7
+#| fig-height: 3.7
+#| out-width: 98%
+
+# Keep the original percentages, including any rounding differences.
+exercise_frequency <- subset(group_rates,
+                             year == 2025 & habit == "Exercise")
+frequency_colours <- c("#0072B2", "#72B7DA", "#F0CF80", "#B85D3E")
+print(lattice::barchart(
+  age ~ pct | sex, groups = band, data = exercise_frequency,
+  stack = TRUE, horizontal = TRUE, layout = c(2, 1),
+  xlim = c(0, 101), between = list(x = 1.7),
+  scales = list(x = list(at = seq(0, 100, 25), alternating = 1)),
+  xlab = "Share of age and sex group (%)", ylab = "Age group (years)",
+  par.settings = list(superpose.polygon = list(col = frequency_colours)),
+  auto.key = list(space = "top", columns = 2, rectangles = TRUE,
+                  points = FALSE)
+))
+```
+
+Among males aged 65+, 37.1% reported daily exercise and 32.2% exercised less than once a week or never. Seeing both ends of the distribution shows why the highest daily rate can coexist with a large share who rarely exercise.
+
+{{< pagebreak >}}
+
+# Part 3. Functions and programming
+
+## Measuring changes in the sex gap
+
+Did the gap between the reported female and male daily rates narrow or widen between 2022 and 2025? For each age group and habit, the gap is the female percentage minus the male percentage. A positive gap means the female estimate is higher. The signed change tracks the direction of the shift. The difference in absolute gaps measures whether the estimates moved closer together, including when the gap changed sign.
+
+The function takes the long-format `daily` data from Part 1 and two years in chronological order. Each selected age, habit, and year must have one estimate per sex, reported to the nearest tenth of a percentage point. The S3 object `daily_gap_change` stores the comparison years and a table of the two gaps, their signed change, and the change in gap size.
+
+```{r}
+# Compute signed gaps and changes from one estimate per survey group.
+compare_daily_gaps <- function(data, years) {
+  columns <- c("year", "age", "sex", "habit", "pct")
+  if (!is.data.frame(data) || !all(columns %in% names(data))) {
+    stop("Supply a data frame with year, age, sex, habit, and pct.")
+  }
+  if (!is.numeric(years) || length(years) != 2L ||
+      any(!is.finite(years)) || any(years != floor(years)) ||
+      years[1] >= years[2]) {
+    stop("Supply two distinct whole years in chronological order.")
+  }
+  rows <- data[data$year %in% years, columns]
+  if (!nrow(rows) || anyNA(rows) || !is.numeric(rows$pct) ||
+      any(!is.finite(rows$pct) | rows$pct < 0 | rows$pct > 100) ||
+      !all(rows$sex %in% c("Female", "Male"))) {
+    stop("Supply complete Male and Female estimates from 0 to 100.")
+  }
+
+  # Work in tenths to preserve exact ties in the published estimates.
+  rows$tenths <- round(10 * rows$pct)
+  if (any(abs(10 * rows$pct - rows$tenths) > 1e-7)) {
+    stop("Percentage estimates must have at most one decimal place.")
+  }
+  rows$age <- factor(rows$age)
+  rows$habit <- factor(rows$habit)
+  rows$sex <- factor(rows$sex, c("Female", "Male"))
+  rows$year <- factor(rows$year, years)
+  if (any(table(rows[1:4]) != 1L)) {
+    stop("Supply exactly one estimate per age, habit, sex, and year.")
+  }
+
+  rates <- xtabs(tenths ~ age + habit + sex + year, data = rows)
+  first <- rates[, , "Female", 1L] - rates[, , "Male", 1L]
+  last <- rates[, , "Female", 2L] - rates[, , "Male", 2L]
+  cells <- expand.grid(age = levels(rows$age), habit = levels(rows$habit),
+                       KEEP.OUT.ATTRS = FALSE)
+  cells$gap_first <- as.vector(first) / 10
+  cells$gap_last <- as.vector(last) / 10
+  cells$shift <- as.vector(last - first) / 10
+  cells$width_change <- as.vector(abs(last) - abs(first)) / 10
+  structure(list(years = years, cells = cells), class = "daily_gap_change")
+}
+```
+
+{{< pagebreak >}}
+
+## Largest shift and changes by habit
+
+The `print()` method identifies the largest shift in either direction. If more than one group shares that magnitude, it shows the first and gives the number tied. The call below creates the object from the Part 1 estimates and dispatches to the class method.
+
+```{r}
+# Report the most pronounced change in the signed gap.
+print.daily_gap_change <- function(x, ...) {
+  shifts <- abs(x$cells$shift)
+  largest <- x$cells[which.max(shifts), ]
+  ties <- sum(shifts == max(shifts))
+  cat(sprintf("%d to %d, %d age and habit combinations\n",
+              x$years[1], x$years[2], nrow(x$cells)))
+  cat(sprintf("Largest shift: %s, ages %s\n", largest$habit, largest$age))
+  cat(sprintf("Gap %+.1f to %+.1f pp (change %+.1f pp)\n",
+              largest$gap_first, largest$gap_last, largest$shift))
+  if (ties > 1L) {
+    cat(sprintf("%d combinations share that magnitude.\n", ties))
+  }
+  invisible(x)
+}
+
+diet_gaps <- compare_daily_gaps(daily, c(2022L, 2025L))
+print(diet_gaps)
+```
+
+The largest shift was in daily vegetable or salad consumption among people aged 18-34. The female estimate went from 2.8 points below the male estimate to 9.0 points above it, an 11.8-point shift.
+
+The `summary()` method computes the median absolute gap across the age groups for each habit and year. Each age group contributes one gap to that median. It counts wider, narrower, and equally sized gaps. It also counts reversals in which sex had the higher estimate.
+
+```{r}
+# Summarize the size of gaps and how often their direction changed.
+summary.daily_gap_change <- function(object, ...) {
+  by_habit <- split(object$cells, object$cells$habit)
+  results <- lapply(by_habit, function(habit) {
+    c(median(abs(habit$gap_first)), median(abs(habit$gap_last)),
+      Wider = sum(habit$width_change > 0),
+      Narrower = sum(habit$width_change < 0),
+      Same = sum(habit$width_change == 0),
+      Switched = sum(habit$gap_first * habit$gap_last < 0))
+  })
+  report <- do.call(rbind, results)
+  colnames(report)[1:2] <- paste(object$years, "(pp)")
+  report
+}
+
+summary(diet_gaps)
+```
+
+The fruit gap widened in three of four age groups, and its median size rose from 5.0 to 9.5 points. The exercise gap narrowed in three groups, and its median size fell from 4.30 to 2.25 points. One exercise gap and one vegetable or salad gap switched sign.
+
+{{< pagebreak >}}
+
+## Comparing the two years visually
+
+The `plot()` method connects the two gaps for each age group. All panels use the same horizontal scale. A segment crossing the dashed zero line shows that the group with the higher estimate changed between survey years.
+
+```{r}
+# Draw the two endpoints for each pair on a shared signed scale.
+plot.daily_gap_change <- function(x, ...) {
+  habits <- levels(x$cells$habit)
+  limits <- range(0, x$cells$gap_first, x$cells$gap_last)
+  padding <- max(1, 0.08 * diff(limits))
+  year_colours <- c("#0072B2", "#A34D16")
+  old_par <- par(mfrow = c(length(habits), 1), cex = 0.85,
+                 mar = c(2, 3.8, 1.6, 0.6), oma = c(2, 0, 0.6, 0))
+  on.exit(par(old_par))
+
+  for (habit in habits) {
+    cells <- x$cells[x$cells$habit == habit, ]
+    position <- rev(seq_len(nrow(cells)))
+    plot(cells$gap_first, position, type = "n", yaxt = "n",
+         xlim = limits + c(-padding, padding),
+         ylim = c(0.6, nrow(cells) + 1.4),
+         xlab = "", ylab = "", main = habit, ...)
+    axis(2, at = position, labels = cells$age, las = 1)
+    abline(v = 0, lty = 2, col = "grey55")
+    segments(cells$gap_first, position, cells$gap_last, position,
+             lwd = 2, col = "grey65")
+    points(cells$gap_first, position, pch = 1, lwd = 1.5,
+           col = year_colours[1])
+    points(cells$gap_last, position, pch = 17, col = year_colours[2])
+    if (habit == habits[1]) {
+      legend("topright", legend = x$years, pch = c(1, 17), col = year_colours,
+             horiz = TRUE, bty = "n", cex = 0.85)
+    }
+  }
+  mtext("Female minus male (percentage points)", side = 1, outer = TRUE)
+  invisible(x)
+}
+```
+
+{{< pagebreak >}}
+
+## Changes in the gap by age and habit
+
+The plot uses the same object as the printed result and summary. Circles mark the 2022 estimates and triangles mark 2025.
+
+```{r}
+#| label: fig-gap-change
+#| fig-cap: "Sex gaps in reported daily habits by age, 2022 and 2025."
+#| fig-width: 6.7
+#| fig-height: 5.2
+#| out-width: 96%
+
+plot(diet_gaps)
+```
+
+Both sign changes occurred at ages 18-34. The exercise gap crossed zero and narrowed from 6.0 to 0.9 points in size. The vegetable or salad gap crossed zero and widened from 2.8 to 9.0 points. Among people aged 65+, the gap narrowed for all three habits. These are changes in published group estimates between surveys.

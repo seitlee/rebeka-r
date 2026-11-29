@@ -1,6 +1,6 @@
 # STAT30340 / STAT40730 final project sprint handoff
 
-**Start here.** Use the first unchecked task and the most recent handoff to resume. At the end of each sprint, tick completed tasks and add a short handoff note with the files changed, decisions made, and the next open task.
+**Start here.** The active draft uses Irish diet and exercise data. Resume from its handoff below. The original investment-funds sprint record follows it.
 
 **Deadline.** Wednesday 16 December 2026 at 11:59 pm. Submit the commented `.qmd`, its rendered PDF showing all code and answers, and any required data files to **Final Project** on Brightspace. Only the last submission is marked. The project is individual work and accounts for 50% of the module grade. [Assignment brief, pp. 1–2](<STAT30340_STAT40730_Final-Project_26_27 (1).pdf>)
 
@@ -11,6 +11,16 @@
 | Part 2 · R package | 13 | 3 |
 | Part 3 · Functions/programming | 12 | 4 |
 | **Total** | **50** | |
+
+## Irish diet and exercise draft · 29 November 2026
+
+- [x] **Sprint 1 · Dataset and report setup.** The student selected the CSO Survey on Income and Living Conditions table `SILCH22`. Saved the original export beside the new [Quarto source](submission-draft-v2/final-project.qmd) as [irish-diet-exercise-silch22.csv](submission-draft-v2/irish-diet-exercise-silch22.csv). Each row is a percentage for a habit, frequency band, survey year, age group, and sex category. Searched the R `datasets` index, indexed Kaggle listings, and the 2018–2026 TidyTuesday indexes for the table and related titles. The searches found no matching copy. [CSO release and data index](https://www.cso.ie/en/releasesandpublications/ep/p-hlsilc/healthandlifestylesurveyonincomeandlivingconditionssilc2025/data/) · [Official CSV](https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/SILCH22/CSV/1.0/en)
+- [x] **Sprint 2 · Part 1 analysis.** The CSV has 360 rows and no missing or duplicate keys. The detailed comparison uses four age groups and two sex categories. `group_rates` contains the 192 selected estimates across frequency bands. `daily_rates` contains 16 rows with daily exercise, fruit, and vegetable or salad percentages. Used base R and `purrr::map_dbl()` in Part 1. The 2025 rate table and exercise plot show the age and sex comparisons. Exercise increased from 2022 to 2025 in all eight groups, fruit consumption in five, and vegetables or salad in four.
+- [x] **Sprint 3 · Part 2 demonstration.** Demonstrated `lattice::dotplot()` for 2025 sex gaps, `lattice::levelplot()` for changes since 2022, and `lattice::barchart()` for the full 2025 exercise frequency distribution. The report cites Deepayan Sarkar and interprets all three results.
+- [ ] **Sprint 3 · Confirm package eligibility.** Reviewed all 16 PDFs in `lectures/`. The Functional Programming lecture teaches `purrr::map_dbl()` and the Data Visualisation lecture teaches base R plotting. `lattice` appears only in a discussion title used in a web-scraping example in Handling Different Data. Confirm whether the student used the package in any previous module before finalizing Part 2.
+- [x] **Sprint 4 · S3 analysis.** `compare_daily_gaps()` reuses the Part 1 `daily` data and returns a `daily_gap_change` object. Its `print()` identifies the largest shift in either direction. Its `summary()` computes the median absolute gaps by habit and counts wider, narrower, unchanged, and reversed gaps. Its `plot()` compares the two years on a shared scale. The largest shift was 11.8 percentage points for daily vegetables or salad among people aged 18–34, from −2.8 to +9.0 points. Verified all 12 comparisons against the CSO CSV and checked ties, reordered inputs, incomplete or duplicate groups, and out-of-range percentages.
+- [x] **Sprint 5 · Reproducibility and packaging.** Reproduced the [11-page PDF](submission-draft-v2/final-project.pdf) with `quarto render final-project.qmd --to pdf` using the local Qmd and CSV. Two runs matched in page images and extracted text. Checked all three sections, five figures, the printed results, and the embedded links to CSO and `lattice`. Independently matched the 24 daily-rate estimates and 24 heat-map labels to the source. Packaged the Qmd, its exact rendered PDF, and the original CSV in `submission-draft-v2/`.
+- **Remaining submission check.** Part 2 lists `lattice` as provisional until the student confirms whether they used it in a previous module. Once confirmed eligible, remove the provisional sentence, render the Qmd again, and refresh the packaged PDF.
 
 ## Sprint 1 · Select the dataset and start the report
 
@@ -98,4 +108,4 @@
 
 ## Prompt for the next chat
 
-> Read SPRINTS.md and the assignment brief in this folder. Start with the first unchecked task and use the most recent handoff. Record decisions and the next open task in SPRINTS.md so another chat can resume.
+> Read SPRINTS.md and the assignment brief in this folder. Resume the active draft from its handoff near the top of SPRINTS.md. Record decisions and the next open task there so another chat can resume.
